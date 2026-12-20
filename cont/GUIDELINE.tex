@@ -1,0 +1,417 @@
+% Compile: pdflatex GUIDELINE.tex (chạy 2 lần để mục lục/tham chiếu đúng)
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
+\usepackage[vietnamese]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black]{hyperref}
+
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\todo}[1]{\textcolor{red!70!black}{[#1]}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.2}
+
+\title{Guideline\\
+\large Luồng từ dữ liệu thô đến ABT và mô hình dự đoán đỉnh phụ tải điện}
+
+\begin{document}
+\maketitle
+\bigskip
+
+\noindent\textbf{Nội dung chính.} Mô tả \emph{luồng} dữ liệu từ thô đến ABT và mô hình, từng bước xử lý, từng bước phân tích, và các \emph{quyết định} gắn với từng giai đoạn (mã \code{D..}, tổng hợp ở mục~\ref{sec:quyetdinh}). Chi tiết code ở \code{ARCHITECTURE.md}; ngữ cảnh truyền giữa các session ở \code{PROJECT\_CONTEXT.md}. Mục đánh dấu \todo{chưa chốt} nhóm điền khi có kết quả phân tích.
+
+%==============================================================
+\section{Bài toán và phạm vi}
+%==============================================================
+Phân tích \textbf{yếu tố nào ảnh hưởng đến đỉnh phụ tải ngày của từng miền (Bắc, Trung, Nam) và ảnh hưởng bao nhiêu}, rồi dùng các yếu tố đó để dự đoán đỉnh phụ tải.
+
+\begin{itemize}
+  \item \textbf{Đơn vị quan sát:} một ngày $\times$ một vùng; $1461\times3=4383$ mẫu.
+  \item \textbf{Biến mục tiêu:} đỉnh phụ tải ngày của vùng (MW), \code{peak\_mw}. Bài toán hồi quy.
+  \item \textbf{Không dự đoán giờ đạt đỉnh:} giờ đỉnh thường rơi vào khoảng 14--19 giờ và nhiều giờ khác có phụ tải gần bằng đỉnh, nên nhãn nhiễu và ít giá trị. Thông tin theo giờ chỉ dùng để \emph{phân tích} (EDA).
+  \item \textbf{Không dùng biến trễ (lag)}, không có vùng ``toàn hệ thống''; mô hình chỉ dùng thời tiết, lịch, thời gian, vùng.
+\end{itemize}
+
+\paragraph{Ví dụ giả thuyết cần kiểm chứng (chưa chốt).}
+\begin{description}[leftmargin=1.2cm,style=nextline]
+  \item[H1] Độ nhạy của đỉnh phụ tải với nhiệt độ khác nhau giữa các vùng? Có ngưỡng nhiệt độ làm phụ tải tăng nhanh hơn?
+  \item[H2] Sau khi kiểm soát thời tiết, ngày lễ, Tết và ngày liền kề làm đỉnh thay đổi bao nhiêu so với ngày làm việc?
+  \item[H3] Giờ đạt đỉnh phân bố thế nào theo vùng và theo mùa?
+  \item[H4] Sau khi loại ảnh hưởng thời tiết, xu hướng tăng trưởng theo năm là bao nhiêu?
+  \item[H5] Còn thành phần mùa vụ nào mà thời tiết không giải thích hết?
+\end{description}
+Mục tiêu khai thác: phát hiện \emph{định lượng, không hiển nhiên} (vd độ chênh \% sau khi kiểm soát thời tiết), không chỉ ``mùa hè điện cao hơn''. Bộ giả thuyết được thu hẹp theo kết quả thật \todo{chưa chốt}.
+
+\paragraph{Ràng buộc của giảng viên.} Mẫu $>200$, đặc trưng $\ge10$ ($\sim15$); mọi biến đổi/mã hóa có cơ sở (nêu ở mục~\ref{sec:buoc}); tương quan nêu rõ phương pháp (mục~\ref{sec:corr}); có workbook thô $\to$ xử lý (\code{main.py} + \code{eda.py}); dashboard theo Goal--Metric--Key Result (mục~\ref{sec:dash}); một mô hình truyền thống và demo \code{predict} (mục~\ref{sec:model}); code $\ll1000$ dòng, dạng module, vẽ bằng \code{df.plot()}.
+
+%==============================================================
+\section{Dữ liệu thô}
+%==============================================================
+Chi tiết trong \code{CODEBOOK\_RAW\_DATA.md}; giai đoạn 01/01/2022--31/12/2025. Thu thập bằng \code{requests} qua API, có cache để chạy lại không tải lại và chờ khi bị giới hạn tốc độ (HTTP 429).
+
+\begin{tabularx}{\textwidth}{L{5.3cm}L{3.0cm}X}
+\toprule
+\textbf{Bảng thô} & \textbf{Mỗi dòng là} & \textbf{Nội dung và nguồn} \\
+\midrule
+\code{load\_raw} (70\,128 dòng) & một mốc 30 phút & Phụ tải MB, MT, MN, HT (MW); 48 mốc/ngày; API NSMO. \\
+\code{weather\_raw} (525\,960 dòng) & một điểm $\times$ một giờ & 7 biến thời tiết, 15 điểm (5 điểm/vùng); Open-Meteo, ERA5. \\
+\code{calendar\_raw} (1461 dòng) & một ngày & Cờ lễ, Tết, nghỉ bù, khoảng cách tới lễ/Tết, thứ trong tuần; quy tắc theo Điều 111--112 Bộ luật Lao động, đổi âm lịch bằng \code{lunar\_vn}. \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{Hạn chế cần nêu trong báo cáo.}
+\begin{itemize}
+  \item Lịch nghỉ không có ngày nghỉ thêm do Chính phủ quyết định; một số ngày có thể bị gán nhãn khác thực tế.
+  \item ERA5 là tái phân tích theo lưới, không phải đo trực tiếp; 5 điểm/vùng chưa gán trọng số theo mức tiêu thụ điện.
+  \item Thời tiết dùng là thời tiết \emph{quan sát cùng ngày}; dự báo thực tế cần thời tiết dự báo.
+  \item Các ngày liền kề tương quan nhau, nên p-value của kiểm định có xu hướng lạc quan; dùng để sàng lọc, không coi là bằng chứng nhân quả.
+\end{itemize}
+
+%==============================================================
+\section{Luồng dữ liệu và ranh giới giữa các tầng}\label{sec:luong}
+%==============================================================
+\subsection{Ba tầng dữ liệu, hai tập}
+\begin{tabularx}{\textwidth}{L{2.0cm}L{3.6cm}L{3.2cm}X}
+\toprule
+\textbf{Tầng} & \textbf{Thư mục} & \textbf{Ai đọc} & \textbf{Quy tắc} \\
+\midrule
+L0 thô & \code{data/raw} & B0, EDA A.1 & Bất biến; chỉ \code{s01} ghi; toàn bộ 2022--2025. \\
+L1 trung gian & data/interim/ \{train,test\} & bước sau của \code{s02}, EDA A.2 (chỉ train) & Đã chia theo năm: train 2022--2024, test 2025. Mỗi bảng mà bước sau hoặc EDA đọc đều được ghi ra đĩa. \\
+L2 đã xử lý & data/processed/ \{train,test\} & EDA B (chỉ train), mô hình, dashboard & \code{daily\_region.csv}: bảng ứng viên đầy đủ. \code{abt.csv}: khóa (\code{date}, \code{region}), target và các biến đã chọn. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Mức chi tiết của từng bảng}
+Dữ liệu thô có \emph{nhiều dòng cho một ngày} (48 mốc phụ tải; 24 giờ $\times$ 5 điểm thời tiết), còn ABT cần \emph{một dòng cho một (ngày, vùng)}. Thô chưa chia: 70\,128 mốc phụ tải, 525\,960 dòng thời tiết, 1461 dòng lịch.
+
+\begin{tabularx}{\textwidth}{L{4.3cm}L{3.0cm}L{1.5cm}L{1.5cm}X}
+\toprule
+\textbf{Bảng} & \textbf{Mỗi dòng là} & \textbf{Train} & \textbf{Test} & \textbf{Thao tác tạo ra} \\
+\midrule
+\code{load\_clean} & mốc 30 phút & $\le$52\,608 & $\le$17\,520 & B0: bỏ trùng, khuyết ẩn $\to$ NaN \\
+\code{weather\_clean} & điểm $\times$ giờ & $\le$394\,560 & $\le$131\,400 & B0, thêm cột \code{date} \\
+\code{load\_daily} & ngày $\times$ vùng & 3288 & 1095 & B1: xử lý mốc 30 phút, gộp $\to$ ngày \\
+\code{weather\_region\_hourly} & vùng $\times$ giờ & 78\,912 & 26\,280 & B2a: xử lý điểm $\times$ giờ, gộp 5 điểm $\to$ vùng \\
+\code{weather\_region\_daily} & ngày $\times$ vùng & 3288 & 1095 & B2b: gộp giờ $\to$ ngày \\
+\code{merged}, \code{daily\_region}, \code{abt} & ngày $\times$ vùng & 3288 & 1095 & B3 ghép; B4 kiểm tra, tạo đặc trưng; B5 chọn cột \\
+\bottomrule
+\end{tabularx}
+(Phụ tải dạng dài theo vùng $=70\,128\times3=210\,384$ dòng trước khi gộp ngày; thời tiết $35\,064$ giờ $\times$ 3 vùng $=105\,192$.)
+
+\subsection{Tên file và tên cột thô}\label{sec:rename}
+Tên cuối cùng được đặt ngay lúc tải (\code{s01}); các bước sau không đổi tên. Tên file bằng tên bảng ở mọi tầng.
+
+\begin{tabularx}{\textwidth}{L{3.6cm}X}
+\toprule
+\textbf{File thô} & \textbf{Cột} \\
+\midrule
+\code{load\_raw.csv} & \code{date} (ngày truy vấn), \code{timestamp}, \code{north}, \code{central}, \code{south}, \code{system} (MW) \\
+\code{weather\_raw.csv} & \code{region}, \code{point}, \code{timestamp}, 7 biến thời tiết theo tên Open-Meteo \\
+\code{calendar\_raw.csv} & \code{date}, \code{is\_holiday}, \code{is\_substitute\_day}, \code{is\_tet}, \code{days\_before/after\_holiday}, \code{days\_before/after\_tet}, \code{weekday}, \code{is\_weekend} \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{Quy ước đặt tên và trình bày code.} Hàm, biến, hằng số, tên cột và giá trị phân loại đều bằng tiếng Anh; \code{snake\_case} cho hàm/biến/cột, \code{UPPER\_CASE} cho hằng số. Code theo PEP~8 (79 ký tự mỗi dòng, 4 dấu cách, import chia 3 nhóm, 2 dòng trống quanh hàm). Comment và docstring không bắt buộc tiếng Anh.
+
+\subsection{Sơ đồ luồng}
+Mỗi dòng là một bước: bảng vào $\to$ bảng ra.
+\begin{center}
+\begin{tabularx}{\textwidth}{L{1.1cm}XX}
+\toprule
+\textbf{Bước} & \textbf{Bảng vào} & \textbf{Bảng ra} \\
+\midrule
+ & \multicolumn{2}{l}{\emph{EDA A.1 đọc ba bảng thô (toàn bộ)}} \\
+B0 & \code{load\_raw}, \code{weather\_raw}, \code{calendar\_raw} & \code{*\_clean}, chia train/test \\
+ & \multicolumn{2}{l}{\emph{EDA A.2 đọc \code{interim/train}}} \\
+B1 & \code{load\_clean} & \code{load\_daily} \\
+B2a & \code{weather\_clean} & \code{weather\_region\_hourly} \\
+B2b & \code{weather\_region\_hourly} & \code{weather\_region\_daily} \\
+B3 & \code{load\_daily}, \code{weather\_region\_daily}, \code{calendar\_clean} & \code{merged} \\
+B4 & \code{merged} & \code{daily\_region} \\
+ & \multicolumn{2}{l}{\emph{EDA B đọc \code{processed/train/daily\_region}}} \\
+B5 & \code{daily\_region} (cột chọn sau EDA B) & \code{abt} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+B1--B4 chạy cho cả hai tập; tham số học từ train rồi áp cho test. Mô hình đọc \code{abt} train để chọn bậc và fit, đọc \code{abt} test đúng một lần.
+
+\subsection{Nguyên tắc chung}\label{sec:nguyentac}
+\begin{enumerate}
+  \item \textbf{Hai loại làm sạch.} (a) \emph{Không học tham số}, dựa vào cấu trúc: kiểu dữ liệu, bỏ trùng, khuyết ẩn $\to$ NaN; làm ở B0 trước khi chia, cơ sở là EDA A.1. (b) \emph{Học tham số từ dữ liệu}: điền theo thống kê, ngưỡng ngoại lệ; làm ở B1--B4 với tham số học trên train, áp nguyên cho test, để không rò rỉ thông tin từ tập test.
+  \item \textbf{Chia train/test ngay sau B0}, theo năm, không xáo trộn. Mọi EDA dẫn đến quyết định (A.2, B) chỉ đọc train. Ngoại lệ: A.1 đếm khuyết và định dạng trên toàn bộ dữ liệu để nhận diện \emph{cột nguy cơ}: cột có khuyết ở test dù train không có vẫn phải có quy tắc xử lý.
+  \item \textbf{Làm sạch chính ở mức thô, trước khi gộp và ghép} (mốc 30 phút; điểm $\times$ giờ). Một mốc thiếu hay một giờ lỗi, sau khi gộp thành max/mean, không còn nhận ra được và làm sai thống kê ngày một cách âm thầm. Ở mức ngày $\times$ vùng chỉ còn kiểm tra và gắn cờ ngoại lệ.
+  \item \textbf{Biến đổi không học tham số} (log, $\sin/\cos$, cờ, tỉ lệ, gộp) nằm ở tiền xử lý (\code{make\_features}); \textbf{biến đổi học tham số} gồm \code{StandardScaler}, One-Hot nằm trong \code{Pipeline} (\code{fit} trên train); điền khuyết và ngưỡng ngoại lệ học ở \code{fit\_params} trên train.
+  \item \textbf{Dữ liệu thô bất biến}; mọi bảng sau đó sinh ra bằng code và chạy lại được từ thô.
+  \item \textbf{EDA không sửa dữ liệu} và không ghi vào \code{data/}. Muốn đổi cách xử lý thì sửa module tiền xử lý rồi chạy lại (CRISP-DM mang tính lặp). Quyết định tạo đặc trưng chốt ở A.2 trước khi chạy B1--B4, nên không còn vòng chạy hai lượt.
+  \item \textbf{Mỗi bước tiền xử lý trả báo cáo số đếm}, tính từ dữ liệu. Code không in nhận định hay insight; nhận định do nhóm viết sau khi đọc kết quả.
+  \item \textbf{Test 2025 chỉ dùng một lần} ở cuối để đánh giá mô hình.
+\end{enumerate}
+
+%==============================================================
+\section{Các bước tiền xử lý (module \texttt{s02\_preprocess})}\label{sec:buoc}
+%==============================================================
+Một module, mỗi bước là một hàm; \code{main.py} gọi \code{clean\_and\_split()} (B0) rồi \code{run()} (B1--B4) và nhận về bảng báo cáo từng bước. Quyết định xử lý cụ thể nhóm viết trực tiếp trong hàm tương ứng tại các điểm \code{D..}. Cơ sở chung: pipeline chuẩn bị dữ liệu --- kiểm tra cấu trúc, chuẩn hóa giá trị khuyết, định dạng, xử lý khuyết, xử lý ngoại lệ, tạo đặc trưng, mã hóa, co giãn, chọn đặc trưng.
+
+\subsection{B0. Làm sạch không học tham số và chia train/test}
+\begin{itemize}
+  \item \textbf{Đọc:} ba bảng thô. \textbf{Ghi:} \code{interim/\{train,test\}/*\_clean.csv}.
+  \item \textbf{Làm sạch theo cấu trúc (cơ sở: EDA A.1):} chuẩn kiểu thời gian, xác định \code{date} (mốc 00:00 thuộc ngày trước vì mỗi ngày chạy 00:30 đến 00:00 hôm sau) \todo{D0.3}; thêm \code{date} cho thời tiết \todo{D2.5}; bỏ dòng trùng hoàn toàn, quy tắc cho trùng khóa nhưng khác giá trị \todo{D0.2}; khuyết ẩn (0, $-1$, ngoài miền vật lý) chuyển về NaN chuẩn theo \code{INVALID\_RULES} \todo{D0.1}; đếm NaN từng cột để nhận diện cột nguy cơ \todo{D0.4}.
+  \item \textbf{Chia theo năm:} train $<2025$, test $=2025$.
+\end{itemize}
+Sau B0 có thêm hàm \code{fit\_params} học trên train: giá trị điền khuyết và ngưỡng ngoại lệ, dùng cho B1, B2, B4.
+
+\subsection{B1. Phụ tải: 30 phút $\to$ ngày $\times$ vùng}
+\begin{itemize}
+  \item \textbf{Đọc:} \code{load\_clean}. \textbf{Ghi:} \code{load\_daily}.
+  \item \textbf{Mức 30 phút:} đối chiếu \code{system} $=$ \code{north} $+$ \code{central} $+$ \code{south}; đổi dạng dài theo vùng (cột \code{region}, \code{load\_mw}; bỏ cột \code{system}, đã quyết định không có vùng toàn hệ thống); xử lý mốc thiếu (ngày không đủ 48 mốc) \todo{D1.1}; xử lý đột biến \todo{D1.2}. Áp quy tắc cho mọi cột nguy cơ, dù train không có khuyết.
+  \item \textbf{Gộp sang ngày:} nhóm theo \code{date}. \code{peak\_mw} $=$ max; \code{peak\_hour} $=$ giờ của mốc đạt max (quy tắc khi nhiều mốc bằng nhau); \code{mean\_mw} $=$ trung bình \todo{D1.3}. \code{peak\_hour} và \code{mean\_mw} chỉ để phân tích, không vào mô hình.
+\end{itemize}
+
+\subsection{B2. Thời tiết: điểm $\times$ giờ $\to$ vùng $\times$ giờ $\to$ vùng $\times$ ngày}
+\begin{itemize}
+  \item \textbf{Đọc:} \code{weather\_clean}. \textbf{Ghi:} \code{weather\_region\_hourly}, \code{weather\_region\_daily}.
+  \item \textbf{B2a, mức điểm $\times$ giờ và gộp không gian:} xử lý giờ thiếu và ngoại lệ \todo{D2.1}. Gộp 5 điểm thành một chuỗi giờ đại diện cho vùng \todo{D2.2: trung bình đều, trung vị hay trọng số}.
+  \item \textbf{B2b, gộp thời gian:} từ chuỗi giờ của vùng, tính thống kê ngày cho từng biến theo bảng \code{DAILY\_AGG\_RULES} \todo{D2.3, D2.4}.
+  \item \textbf{Thứ tự gộp} (không gian trước, thời gian sau): thống kê ngày được tính trên chuỗi \emph{đại diện của vùng}, khác với việc tính thống kê ngày từng điểm rồi lấy trung bình (max của trung bình các điểm $\ne$ trung bình các max). Mặc định theo thứ tự đã nêu \todo{D2.3}.
+\end{itemize}
+
+\paragraph{Gợi ý căn cứ chọn thống kê ngày (D2.4).} Chọn theo bản chất vật lý của biến: đại lượng \emph{cường độ} (nhiệt độ, độ ẩm, mây, gió) dùng mean và max/min để phản ánh mức điển hình và cực trị trong ngày; đại lượng \emph{tích lũy theo thời gian} (mưa, bức xạ) dùng tổng. Biên độ \code{t\_range} $=$ \code{t\_max} $-$ \code{t\_min} \emph{không} nằm trong \code{DAILY\_AGG\_RULES} mà được tính ở \code{make\_features} (B4). Các khóa của \code{DAILY\_AGG\_RULES} cũng là bộ tham số thời tiết mà hàm demo dự đoán nhận. Nhóm chốt từng biến sau EDA A.2 (hình dạng theo giờ, phân bố).
+
+\begin{tabularx}{\textwidth}{L{4.1cm}L{4.0cm}X}
+\toprule
+\textbf{Biến thô} & \textbf{Thống kê ngày (ứng viên)} & \textbf{Ghi chú} \\
+\midrule
+\code{temperature\_2m} & mean, max, min & \code{t\_mean}, \code{t\_max}, \code{t\_min} lấy trực tiếp từ phép gộp; \code{t\_range} tính ở B4 \\
+\code{apparent\_temperature} & max & \code{at\_max} \\
+\code{relative\_humidity\_2m} & mean & \code{rh\_mean} \\
+\code{rain} & tổng & \code{rain\_sum}; thường lệch phải nhiều giá trị 0 \\
+\code{cloud\_cover} & mean & \code{cloud\_mean} \\
+\code{shortwave\_radiation} & tổng & \code{rad\_sum} \\
+\code{wind\_speed\_10m} & mean & \code{wind\_mean} \\
+\bottomrule
+\end{tabularx}
+
+\subsection{B3. Ghép bảng}
+\textbf{Đọc:} \code{load\_daily}, \code{weather\_region\_daily}, \code{calendar\_clean}. \textbf{Ghi:} \code{merged}. Ghép \code{load\_daily} với \code{weather\_region\_daily} theo (\code{date}, \code{region}); lịch ghép theo \code{date} (cùng một dòng lịch cho 3 vùng) \todo{D3.1}. Kiểm tra bằng \code{assert}: đủ dòng (3288 cho train, 1095 cho test), khóa không trùng; báo cáo số dòng không khớp.
+
+\subsection{B4. Kiểm tra bảng ngày và tạo đặc trưng}
+\begin{itemize}
+  \item \textbf{Đọc:} \code{merged}. \textbf{Ghi:} \code{daily\_region}.
+  \item \textbf{Chỉ kiểm tra ở mức ngày $\times$ vùng} (làm sạch chính đã xong ở B0--B2): \code{assert} không còn NaN và khóa không trùng \todo{D4.1}. Ngoại lệ của \code{peak\_mw} và các biến đã gộp chỉ \emph{gắn cờ} theo quy tắc $1{,}5\cdot$IQR trong từng vùng, ngưỡng học trên train, không sửa hay loại vì thường là giá trị thật (vd ngày Tết phụ tải thấp) \todo{D4.2}.
+  \item \textbf{Tạo đặc trưng} (hàm \code{make\_features}, cũng được hàm demo dự đoán gọi lại; các quyết định D4.3--D4.6 chốt ở EDA A.2):
+\end{itemize}
+\begin{tabularx}{\textwidth}{L{3.6cm}L{4.4cm}X}
+\toprule
+\textbf{Biến} & \textbf{Cách tính} & \textbf{Cơ sở} \\
+\midrule
+\code{doy\_sin}, \code{doy\_cos} & $\sin,\cos(2\pi\cdot\mathrm{doy}/365{,}25)$ & Mã hóa chu kỳ năm liên tục (ngày 365 kề ngày 1), thay mã hóa tháng rời rạc \cite{hyndman} \todo{D4.4: số cặp sin/cos}. \\
+\code{year\_idx} & năm $-$ 2022 & Xu hướng tuyến tính theo thời gian. \\
+\code{t\_range} & \code{t\_max} $-$ \code{t\_min} & Biên độ nhiệt trong ngày. Ba cột \code{t\_max}, \code{t\_min}, \code{t\_range} cộng tuyến hoàn toàn, nên khi chọn đặc trưng chỉ giữ hai trong ba \todo{D5.1}. \\
+Biến đổi biến lệch & vd \code{log1p} cho \code{rain\_sum} & Giảm lệch phải và ảnh hưởng ngoại lệ; quyết định theo độ lệch (skewness) trên train (EDA A.2) \todo{D4.3}. \\
+Tương tác vùng $\times$ nhiệt độ & tích cờ vùng với \code{t\_max} & Chỉ tạo nếu H1 cho thấy độ dốc khác nhau theo vùng \todo{D4.4}. \\
+Cách dùng \code{days\_before/after\_*} & biến số hoặc cờ theo cửa sổ & Dạng số ngầm giả định tác động tuyến tính theo khoảng cách tới lễ/Tết; nếu EDA cho thấy không đơn điệu thì đổi sang cờ theo cửa sổ \todo{D4.5}. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{B5. ABT}
+\textbf{Đọc:} \code{daily\_region}. \textbf{Ghi:} \code{abt} (cả train và test). Chọn cột: khóa (\code{date}, \code{region}), \code{peak\_mw} và các biến đã chọn sau EDA B, theo danh sách trong \code{config.py} \todo{D5.1}. Dữ liệu trong ABT chưa mã hóa và chưa co giãn: hai việc này thuộc \code{Pipeline} (mục~\ref{sec:model}).
+
+\subsection{Mã hóa và co giãn (trong Pipeline, không phải bước tiền xử lý)}
+\begin{tabularx}{\textwidth}{L{3.5cm}L{3.5cm}X}
+\toprule
+\textbf{Thao tác} & \textbf{Áp dụng cho} & \textbf{Cơ sở} \\
+\midrule
+One-Hot (bỏ một cột) & \code{region}, \code{weekday} \todo{D4.6} & Biến phân loại không có thứ tự; Label Encoding gán 0,1,2 ngầm gợi ý thứ tự nên không hợp với mô hình tuyến tính. Bỏ một cột để tránh đa cộng tuyến hoàn toàn. \\
+\code{StandardScaler} & biến số & Trung bình 0, độ lệch chuẩn 1: hệ số so sánh được; ổn định số học khi lên bậc đa thức. \\
+\code{PolynomialFeatures} & biến nhiệt độ \todo{D6.1} & Mô phỏng quan hệ cong nhiệt độ -- phụ tải; chỉ áp cho ít biến để số đặc trưng không bùng nổ. \\
+\bottomrule
+\end{tabularx}
+
+%==============================================================
+\section{Phân tích thăm dò (\texttt{eda.py})}\label{sec:eda}
+%==============================================================
+Một notebook, ba phần ứng với ba thời điểm của EDA trong CRISP-DM \cite{crispdm}. Khác nhau về \emph{dữ liệu đọc} và \emph{mục đích}; không phần nào sửa hay ghi dữ liệu. Với môn phân tích dữ liệu, \textbf{trọng tâm là A.2}: vừa làm cơ sở cho tiền xử lý, vừa rút insight.
+
+\begin{tabularx}{\textwidth}{L{1.6cm}L{3.6cm}L{3.2cm}X}
+\toprule
+ & \textbf{Dữ liệu đọc} & \textbf{Thời điểm} & \textbf{Mục đích / đầu ra} \\
+\midrule
+A.1 & \code{data/raw}, toàn bộ & trước B0 & Lỗi cấu trúc $\to$ quy tắc làm sạch không học tham số (D0.x) viết vào \code{clean\_raw}. \\
+A.2 & \code{interim/train} & sau B0, trước B1 & Cơ sở cho điền khuyết, ngoại lệ, tạo đặc trưng, mã hóa, biến đổi, co giãn (D1--D4); trả lời H1--H5; insight. \\
+B & \code{processed/train} & sau B4, trước mô hình & Kiểm tra bảng sau xử lý, \emph{chọn đặc trưng} (D5.1). \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Section A.1: cấu trúc dữ liệu thô}
+Dùng toàn bộ dữ liệu nhưng \emph{chỉ xét cấu trúc}, không dùng thống kê giá trị để quyết định.
+\begin{enumerate}
+  \item \textbf{Số mẫu, kiểu dữ liệu, tỉ lệ thiếu, dòng trùng hoàn toàn} của từng nguồn.
+  \item \textbf{Độ đầy đủ và trùng khóa.} NSMO: số mốc mỗi ngày, trùng (\code{date}, \code{timestamp}), định dạng thời gian, mốc 00:00. Thời tiết: số giờ mỗi điểm mỗi ngày, trùng. Lịch: đủ ngày.
+  \item \textbf{Khuyết ẩn:} giá trị đệm ($0$, $-1$), phụ tải $\le0$, \code{system} so với tổng ba vùng, thời tiết ngoài miền vật lý, cờ lịch ngoài $\{0,1\}$. Đây là cơ sở của \code{INVALID\_RULES} (D0.1).
+  \item \textbf{Cột nguy cơ:} cột có khuyết (kể cả khuyết ẩn) ở bất kỳ năm nào, đếm theo train/test. Nếu train không thấy khuyết nhưng test có thể có, cột vẫn phải có quy tắc xử lý ở B1/B2 (D0.4).
+  \item \textbf{Bảng vấn đề $\to$ quy tắc}: mỗi vấn đề một dòng (vấn đề, mức độ bằng số, quy tắc, mã D0.x).
+\end{enumerate}
+
+\subsection{Section A.2: phân tích trên train}
+\begin{tabularx}{\textwidth}{L{4.4cm}L{2.2cm}X}
+\toprule
+\textbf{Phân tích} & \textbf{Trả lời / quyết định} & \textbf{Cách làm} \\
+\midrule
+Phân bố từng biến & D1.2, D2.1, D4.3 & \code{describe}, skewness, kurtosis, histogram, boxplot với quy tắc $1{,}5\cdot$IQR; trung vị cho biến lệch hoặc có ngoại lệ, trung bình cho biến gần chuẩn. \\
+Khuyết còn lại sau B0 & D1.1, D2.1 & Độ dài đoạn khuyết, khuyết theo mốc/giờ và vùng: chọn nội suy hay điền thống kê. \\
+Hình dạng theo giờ trong ngày & D1.3, D2.2, D2.4 & Đường tải trung bình theo mốc và vùng; nhiệt độ theo giờ; độ chênh giữa 5 điểm trong vùng. \\
+Bảng ngày tạm (trong bộ nhớ) & --- & Gộp mặc định để khám phá các phân tích dưới; bảng chính thức do \code{run()} sinh ra. \\
+Xu hướng và mùa vụ & H4, H5, D4.4 & Trung bình theo tháng $\times$ năm $\times$ vùng; số cặp sin/cos. \\
+Nhiệt độ $\to$ đỉnh phụ tải & H1, D4.4, D6.1 & Scatter và trung bình theo khoảng nhiệt độ (\code{pd.cut}), theo vùng; ngưỡng, độ dốc, tương tác vùng, độ cong. \\
+Loại ngày, khoảng cách tới lễ/Tết & H2, D4.5, D4.6 & Gán loại ngày; \code{groupby}; độ chênh \% so với ngày làm việc; ANOVA một yếu tố trong từng vùng; \code{peak\_mw} theo từng giá trị \code{days\_before/after\_*}. \\
+Giờ đạt đỉnh (chỉ phân tích) & H3 & Phân bố \code{peak\_hour} theo vùng và mùa. \\
+Ngoại lệ mức ngày & D4.2 & Cờ IQR theo vùng; các ngày bị cờ có phải lễ/Tết không. \\
+Tương quan sơ bộ & --- & Spearman và Pearson (bên dưới). \\
+Bảng vấn đề $\to$ quyết định, insight & tất cả & Mỗi vấn đề một dòng (vấn đề, mức độ bằng số, quyết định, mã, hàm trong \code{s02}); insight viết sau khi đọc kết quả. \\
+\bottomrule
+\end{tabularx}
+
+\paragraph{Phương pháp tương quan.}\label{sec:corr}
+\begin{itemize}
+  \item \textbf{Spearman (chính):} dựa trên hạng, đo quan hệ đơn điệu, ít nhạy ngoại lệ và phân phối lệch (vd \code{rain\_sum} lệch phải, nhiều giá trị 0); dùng được cho biến nhị phân và thứ tự. Hệ số và p-value lấy bằng \code{scipy.stats.spearmanr}.
+  \item \textbf{Pearson (đối chiếu):} đo quan hệ \emph{tuyến tính}. Pearson thấp hơn Spearman rõ rệt cho thấy quan hệ đơn điệu nhưng cong, tín hiệu thêm số hạng đa thức.
+  \item \textbf{Kendall:} không dùng; phù hợp mẫu nhỏ ($n<30$) hoặc nhiều giá trị trùng, còn ở đây $n=3288$.
+\end{itemize}
+Với mẫu lớn, hệ số nhỏ vẫn có thể có p nhỏ, nên đọc độ lớn hệ số trước. Luôn vẽ scatter kèm hệ số ($r\approx0$ chưa chắc là không có quan hệ); tương quan không đồng nghĩa nhân quả.
+
+\paragraph{Tiêu chí chọn insight giá trị nhất.} Định lượng được (con số kèm đơn vị hoặc \%); không hiển nhiên; ổn định qua các năm hoặc vùng; dùng được cho dự đoán hoặc vận hành. Nội dung insight \todo{rút ra sau EDA A.2}.
+
+\subsection{Section B: sau tiền xử lý (chỉ train)}
+\begin{enumerate}
+  \item \textbf{Kiểm tra bảng:} số dòng (3288), kiểu, không NaN, khóa không trùng, số cờ ngoại lệ; đếm dòng test từ \code{processed/test}.
+  \item \textbf{Tác dụng của biến đổi:} skewness trước và sau (vd \code{log1p}).
+  \item \textbf{Chọn đặc trưng (D5.1), chỉ trên train:}
+  \begin{enumerate}
+    \item \textbf{Phương sai thấp:} loại biến gần như không đổi (vd cờ rất hiếm bằng 1) trừ khi có lý do nghiệp vụ giữ lại.
+    \item \textbf{Tương quan:} giữ biến có tương quan với \code{peak\_mw}; trong cặp biến tương quan quá cao với nhau (vd $|\rho|>0{,}8$ giữa \code{t\_mean}, \code{t\_max}, \code{at\_max}) chỉ giữ biến tương quan mạnh hơn với mục tiêu. Loại các biến trùng thông tin (vd \code{is\_weekend} so với \code{weekday} One-Hot).
+    \item \textbf{ANOVA:} kiểm tra biến phân loại (\code{region}, \code{weekday}, loại ngày) có ảnh hưởng đến \code{peak\_mw} không, làm \emph{trong từng vùng} để mức phụ tải khác nhau giữa vùng không che khuất khác biệt giữa nhóm.
+  \end{enumerate}
+\end{enumerate}
+
+%==============================================================
+\section{Mô hình (\texttt{s03\_model}, đọc \texttt{abt} train/test)}\label{sec:model}
+%==============================================================
+\subsection{Hồi quy tuyến tính trong Pipeline}
+Chọn hồi quy tuyến tính (học bằng cách tối thiểu tổng bình phương sai số) vì hệ số đọc trực tiếp được: hệ số dương nghĩa là biến tăng thì đỉnh tăng khi các biến khác giữ nguyên; phù hợp mục tiêu \emph{phân tích} hơn tối ưu độ chính xác \cite{islr}. Một mô hình chung cho ba vùng, vùng là biến One-Hot.
+\[
+\text{peak\_mw}=w_0+\sum_k w_k x_k
+\]
+\textbf{Pipeline:} \code{ColumnTransformer} (One-Hot cho \code{region}, \code{weekday}; \code{StandardScaler} rồi \code{PolynomialFeatures} cho biến nhiệt độ; \code{StandardScaler} cho biến số còn lại) $\to$ \code{LinearRegression}. Đa thức hóa biến nhiệt độ vẫn tuyến tính theo hệ số $w$. Hệ số ở thang chuẩn hóa nên so sánh được ảnh hưởng tương đối giữa biến; số hạng đa thức đọc qua đường cong nhiệt độ -- phụ tải. Log mục tiêu: chỉ thêm nếu cần \todo{D6.2}.
+
+\subsection{Chọn mô hình (good fitting)}
+Tập test (năm 2025) đã tách từ B0. Trên train (2022--2024) dùng k-fold \emph{theo năm} ($k=3$, mỗi năm lần lượt làm tập kiểm định) để không chia ngẫu nhiên các ngày liền kề. Thay đổi bậc đa thức \todo{D6.1} và vẽ sai số train, kiểm định theo bậc: cả hai cao $\to$ underfitting; train thấp, kiểm định cao $\to$ overfitting; cả hai thấp và gần nhau $\to$ good fitting. Chọn bậc nhỏ nhất đạt sai số kiểm định thấp, khoảng cách train--kiểm định nhỏ. Refit trên train, đánh giá test \emph{một lần} bằng MAE, RMSE, MAPE, $R^2$ ($R^2=1-\mathrm{MSE}_{\text{mô hình}}/\mathrm{MSE}_{\text{trung bình}}$); vẽ phân phối giá trị thật và dự đoán để xem lệch hay co hẹp.
+
+\subsection{Chẩn đoán và demo}
+Chẩn đoán: phần dư theo giá trị dự đoán, theo tháng (còn mùa vụ?), tự tương quan bậc 1 theo vùng (\code{Series.autocorr}) \cite{kutner}. Demo: lưu \code{Pipeline} bằng \code{joblib}; \code{predict\_manual(model, date, region, **weather)} nhận số liệu nhập tay, dựng biến lịch và đặc trưng bằng đúng các hàm đã dùng khi huấn luyện, rồi gọi \code{predict}. Chuẩn bị sẵn 2--3 ví dụ (ngày thường, cuối tuần nóng, ngày Tết).
+
+\subsection{Tùy chọn, chưa làm}
+Hộp đen đối chiếu (vd LightGBM) và bảng xếp hạng mô hình: chỉ khi các phần chính đã xong \todo{D6.3}; nếu làm thì dùng cùng tập biến với mô hình tuyến tính.
+
+%==============================================================
+\section{Dashboard}\label{sec:dash}
+%==============================================================
+\code{dashboard.py}, khung \textbf{Goal--Metric--Key Result}:
+
+\begin{tabularx}{\textwidth}{L{2.4cm}X}
+\toprule
+\textbf{Thành phần} & \textbf{Nội dung} \\
+\midrule
+Goal & Hiểu yếu tố nào chi phối đỉnh phụ tải từng miền và dự đoán được đỉnh. \\
+Metric & Đỉnh phụ tải (MW); độ nhạy theo nhiệt độ (MW/$^{\circ}$C); độ chênh ngày lễ/Tết so với ngày làm việc (\%); sai số mô hình (MAE, MAPE). \\
+Key Result & Các con số cụ thể rút ra từ dữ liệu, mỗi con số kèm một biểu đồ \todo{điền sau khi có kết quả}. \\
+\bottomrule
+\end{tabularx}
+Bố cục: chỉ số quan trọng ở vị trí dễ thấy (hàng đầu), biểu đồ giải thích từng Metric ở giữa, thực tế so với dự đoán ở cuối; mỗi biểu đồ trả lời một câu hỏi, chọn loại biểu đồ theo câu hỏi, thống nhất màu và đơn vị, ghi nguồn dữ liệu. Vẽ bằng \code{df.plot()}; \code{df.plot} chạy trên matplotlib, dashboard chỉ import \code{pyplot} để ghép nhiều biểu đồ vào một lưới (\code{subplots}).
+
+%==============================================================
+\section{Các quyết định theo giai đoạn}\label{sec:quyetdinh}
+%==============================================================
+Bảng rút gọn; danh sách đầy đủ kèm phương án, mặc định, phân nhóm bắt buộc/phụ ở \code{DECISIONS.md}. Nhóm điền khi có kết quả và viết trực tiếp vào hàm tương ứng.
+
+\small
+\begin{tabularx}{\textwidth}{L{1.0cm}L{3.0cm}L{3.9cm}X}
+\toprule
+\textbf{Mã} & \textbf{Vị trí} & \textbf{Câu hỏi} & \textbf{Căn cứ} \\
+\midrule
+D0.1 & B0 & Khuyết ẩn $\to$ NaN: miền hợp lệ từng cột & EDA A.1 \\
+D0.2 & B0 & Quy tắc dòng trùng & EDA A.1 \\
+D0.3 & B0 & Kiểu dữ liệu, ranh giới ngày phụ tải & EDA A.1 \\
+D0.4 & B0 & Cột nguy cơ (khuyết ở test dù train không có) & EDA A.1 theo train/test \\
+D1.1 & B1, 30 phút & Mốc thiếu: nội suy, điền thống kê hay loại ngày & EDA A.2 \\
+D1.2 & B1 & Đột biến, ngoại lệ 30 phút & EDA A.2; so với mốc kề và \code{system} \\
+D1.3 & B1, gộp ngày & Quy tắc nhiều mốc cùng max; kiểu \code{peak\_hour} & EDA A.2 \\
+D2.1 & B2a & Khuyết, ngoại lệ điểm $\times$ giờ & EDA A.2 \\
+D2.2 & B2a & Gộp 5 điểm: trung bình đều, trung vị, trọng số & EDA A.2; trọng số cần dữ liệu chưa có \\
+D2.3 & B2 & Thứ tự gộp & Mặc định không gian $\to$ thời gian \\
+D2.4 & B2b & Thống kê ngày từng biến thời tiết & EDA A.2, hình dạng theo giờ \\
+D2.5 & B0 & Ranh giới ngày của thời tiết & Cùng quy ước với phụ tải \\
+D3.1 & B3 & Kiểu join, dòng không khớp & Báo cáo B3 \\
+D4.1 & B4 & NaN còn lại sau gộp/ghép & Sửa ở B1--B3 trước \\
+D4.2 & B4 & Ngoại lệ mức ngày & Chỉ gắn cờ; EDA A.2 \\
+D4.3 & B4 & Biến đổi biến lệch & Skewness trên train, EDA A.2 \\
+D4.4 & B4 & Số cặp sin/cos; tương tác vùng $\times$ nhiệt độ & H1, H5, EDA A.2 \\
+D4.5 & B4 & Dạng \code{days\_before/after\_*} & EDA A.2 \\
+D4.6 & Pipeline & Mã hóa \code{weekday}; co giãn & EDA A.2 \\
+D5.1 & B5, sau EDA B & Bộ biến cuối ($\sim15$) & Phương sai thấp, tương quan, ANOVA \\
+D6.1 & Mô hình & Bậc đa thức; biến nào vào đa thức & Sai số train/kiểm định theo bậc \\
+D6.2 & Mô hình & Log mục tiêu? & Dạng phần dư \\
+D6.3 & Mô hình & Hộp đen / ranking? & Chỉ khi xong phần chính \\
+\bottomrule
+\end{tabularx}
+\normalsize
+
+%==============================================================
+\section{Trạng thái, phân công, cấu trúc báo cáo}
+%==============================================================
+\subsection{Trạng thái}
+\begin{tabularx}{\textwidth}{L{5.6cm}L{2.6cm}X}
+\toprule
+\textbf{Hạng mục} & \textbf{Trạng thái} & \textbf{Ghi chú} \\
+\midrule
+Thu thập NSMO, thời tiết, lịch nghỉ & Đã có & \code{s01\_raw\_data.py}; cần chạy lại để tải raw với tên cột mới. \\
+Codebook dữ liệu thô & Cần cập nhật & Theo tên file/cột raw mới. \\
+EDA A.1 (cấu trúc raw) & Cần làm & \code{eda.py}; điền D0.x. \\
+B0 làm sạch + chia train/test & Cần làm & \code{s02\_preprocess.py}. \\
+EDA A.2 (train, insight) & Cần làm & Trọng tâm; điền D1.x, D2.x, D4.x. \\
+Tiền xử lý B1--B4 & Cần làm & \code{s02\_preprocess.py}. \\
+EDA B, chọn đặc trưng & Cần làm & \code{eda.py}; điền D5.1. \\
+Mô hình, chọn mô hình, demo & Cần làm & \code{s03\_model.py}; điền D6.x. \\
+Dashboard & Cần làm & \code{dashboard.py}. \\
+Báo cáo, slide & Cần làm & Cấu trúc ở dưới. \\
+Hộp đen, ranking & Để sau & Tùy chọn. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Gợi ý phân công trong báo cáo}
+\begin{tabularx}{\textwidth}{L{3.4cm}L{5.0cm}X}
+\toprule
+\textbf{Mảng} & \textbf{Phần code} & \textbf{Nội dung báo cáo} \\
+\midrule
+A. Dữ liệu và tiền xử lý & \code{config}, \code{s01}, \code{s02}, EDA A.1 & Nguồn, chất lượng, luồng thô $\to$ ABT, các quyết định D0--D4. \\
+B. EDA và dashboard & EDA A.2, EDA B, \code{dashboard.py} & Phân tích trên train, insight, phương pháp tương quan, ANOVA, chọn đặc trưng, GMKR. \\
+C. Mô hình và demo & \code{s03}, phần mô hình trong \code{main.py} & Pipeline, chọn mô hình, chẩn đoán, demo. \\
+\bottomrule
+\end{tabularx}
+Phần chung: \code{main.py}, báo cáo, slide.
+
+%==============================================================
+\begin{thebibliography}{9}
+\bibitem{crispdm} P.~Chapman et al., \emph{CRISP-DM 1.0: Step-by-step data mining guide}, 2000.
+\bibitem{hyndman} R.~J.~Hyndman, G.~Athanasopoulos, \emph{Forecasting: Principles and Practice}, 3rd ed., OTexts, 2021.
+\bibitem{islr} G.~James, D.~Witten, T.~Hastie, R.~Tibshirani, \emph{An Introduction to Statistical Learning}, 2nd ed., Springer, 2021.
+\bibitem{kutner} M.~H.~Kutner, C.~J.~Nachtsheim, J.~Neter, W.~Li, \emph{Applied Linear Statistical Models}, 5th ed., McGraw-Hill, 2005.
+\end{thebibliography}
+\noindent\todo{Đối chiếu danh mục tài liệu với giáo trình của môn học và bổ sung nếu cần.}
+
+\end{document}

@@ -1,0 +1,8 @@
+requests
+pandas
+numpy
+lunar_vn
+scikit-learn
+scipy
+joblib
+matplotlib

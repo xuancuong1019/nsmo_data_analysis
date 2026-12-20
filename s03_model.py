@@ -1,5 +1,20 @@
 """Mô hình: hồi quy tuyến tính mở rộng đa thức trong sklearn Pipeline."""
 import joblib
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_absolute_percentage_error,
+    r2_score,
+    root_mean_squared_error,
+)
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import (
+    OneHotEncoder,
+    PolynomialFeatures,
+    StandardScaler,
+)
 
 import config
 import s01_raw_data as s01
@@ -7,20 +22,28 @@ import s02_preprocess as s02
 
 
 def make_pipeline(degree):
-    """Bước học tham số (scale, One-Hot) nằm trong Pipeline để chỉ fit trên train, tránh rò rỉ.
+    """Scale, One-Hot nằm trong Pipeline để chỉ fit trên train, tránh rò rỉ.
 
     Vào: degree (int), bậc đa thức cho config.FEATURES_POLY
     Ra:  Pipeline chưa fit
     """
-    # TODO import: ColumnTransformer, Pipeline (hoặc make_pipeline của sklearn, nhớ tránh trùng tên),
-    #              StandardScaler, PolynomialFeatures, OneHotEncoder, LinearRegression
-    # TODO ColumnTransformer:
-    #   config.FEATURES_POLY -> StandardScaler -> PolynomialFeatures(degree, include_bias=False)
-    #   config.FEATURES_NUM  -> StandardScaler
-    #   config.FEATURES_CAT  -> OneHotEncoder(drop="first", handle_unknown="ignore")
-    # TODO nối với LinearRegression; D6.2 nếu log target: bọc bằng TransformedTargetRegressor
-    #      với func=np.log1p, inverse_func=np.expm1 (lambda làm joblib.dump lỗi pickle)
-    raise NotImplementedError("make_pipeline")
+    transformers = []
+    if config.FEATURES_POLY:
+        poly_pipe = Pipeline([
+            ("scaler", StandardScaler()),
+            ("poly", PolynomialFeatures(degree=degree, include_bias=False)),
+        ])
+        transformers.append(("poly", poly_pipe, config.FEATURES_POLY))
+    if config.FEATURES_NUM:
+        transformers.append(("num", StandardScaler(), config.FEATURES_NUM))
+    if config.FEATURES_CAT:
+        encoder = OneHotEncoder(drop="first", handle_unknown="ignore",
+                                sparse_output=False)
+        transformers.append(("cat", encoder, config.FEATURES_CAT))
+    return Pipeline([
+        ("prep", ColumnTransformer(transformers=transformers)),
+        ("reg", LinearRegression()),
+    ])
 
 
 def evaluate(y, y_hat):
@@ -28,22 +51,35 @@ def evaluate(y, y_hat):
 
     Vào: y, y_hat cùng độ dài. Ra: dict {"MAE", "RMSE", "MAPE", "R2"}
     """
-    # TODO dùng sklearn.metrics. Lưu ý: mean_absolute_percentage_error trả tỉ lệ, nhân 100 để ra %
-    raise NotImplementedError("evaluate")
+    return {
+        "MAE": float(mean_absolute_error(y, y_hat)),
+        "RMSE": float(root_mean_squared_error(y, y_hat)),
+        "MAPE": float(mean_absolute_percentage_error(y, y_hat) * 100),
+        "R2": float(r2_score(y, y_hat)),
+    }
 
 
-def select_degree(dev, degrees):
-    """k-fold theo năm: mỗi năm lần lượt làm validation, không xáo trộn các ngày liền kề.
+def select_degree(train, degrees):
+    """k-fold theo năm: mỗi năm lần lượt làm validation, không xáo trộn.
 
-    Vào: dev = các dòng abt trước config.TEST_YEAR (cột date kiểu datetime); degrees = list[int]
-    Ra:  DataFrame index = degree, đúng 2 cột ["train", "val"]: cùng MỘT độ đo, cùng đơn vị,
-         trung bình các fold (main vẽ hai cột này trên chung một trục y)
+    Vào: train = abt tập train (cột date kiểu datetime); degrees = list[int]
+    Ra:  DataFrame index = degree, 2 cột ["train", "val"]: cùng một độ đo
+         (RMSE, MW), trung bình các fold (main vẽ chung một trục y)
     """
-    # TODO chọn độ đo (vd RMSE)
-    # TODO D6.1: với mỗi degree, mỗi năm trong dev["date"].dt.year.unique():
-    #   fit make_pipeline(degree) trên các năm còn lại, evaluate trên train và trên năm đó
-    #   (việc chọn bậc từ bảng kết quả do nhóm quyết định ở main)
-    raise NotImplementedError("select_degree")
+    x_cols, target = config.ALL_FEATURES, config.TARGET
+    years = train["date"].dt.year
+    rows = []
+    for degree in degrees:
+        folds = []
+        for year in sorted(years.unique()):
+            fit_df, val_df = train[years != year], train[years == year]
+            model = make_pipeline(degree).fit(fit_df[x_cols], fit_df[target])
+            folds.append([
+                root_mean_squared_error(d[target], model.predict(d[x_cols]))
+                for d in (fit_df, val_df)])
+        rows.append(pd.DataFrame(folds, columns=["train", "val"])
+                    .mean().rename(degree))
+    return pd.DataFrame(rows).rename_axis("degree")
 
 
 def save_model(model):
@@ -58,20 +94,17 @@ def load_model():
 
 
 def predict_manual(model, date, region, **weather):
-    """Dựng 1 dòng đầu vào bằng đúng các hàm tạo biến lúc huấn luyện, rồi predict.
+    """Dựng 1 dòng đầu vào bằng đúng các hàm tạo biến lúc huấn luyện, rồi
+    predict.
 
-    Vào: date "YYYY-MM-DD"; region thuộc config.REGIONS; weather = đúng các key của s02.DAILY_AGG_RULES
+    Vào: date "YYYY-MM-DD"; region thuộc config.REGIONS;
+         weather = đúng các key của s02.DAILY_AGG_RULES (thiếu key sẽ báo
+         KeyError)
     Ra:  float, đỉnh phụ tải dự đoán (MW)
     """
-    # Kiểm tra trước: OneHotEncoder(handle_unknown="ignore") sẽ không báo lỗi khi gõ sai vùng
-    assert region in config.REGIONS, f"region phải thuộc {config.REGIONS}, nhận {region!r}"
-    missing = sorted(set(s02.DAILY_AGG_RULES) - set(weather))
-    extra = sorted(set(weather) - set(s02.DAILY_AGG_RULES))
-    assert not missing and not extra, f"Tham số thời tiết thiếu: {missing}, thừa: {extra}"
-
+    # Giữ lại: OneHotEncoder(handle_unknown="ignore") không báo lỗi khi gõ
+    # sai vùng mà âm thầm coi là vùng làm mốc
+    assert region in config.REGIONS, f"region phải thuộc {config.REGIONS}"
     row = s01.make_calendar_features(date, date)
     row = s02.make_features(row.assign(region=region, **weather))
-    features = config.FEATURES_NUM + config.FEATURES_POLY + config.FEATURES_CAT
-    X = row[features]
-    assert not X.isna().any().any(), f"Đầu vào có NaN: {X.columns[X.isna().any()].tolist()}"
-    return float(model.predict(X)[0])
+    return float(model.predict(row[config.ALL_FEATURES])[0])
