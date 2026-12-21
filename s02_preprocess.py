@@ -1,9 +1,13 @@
-"""Tiền xử lý: raw -> interim -> processed (B0-B3).
+"""Tiền xử lý: raw -> interim -> processed.
 
-Luồng: kiểm tra sơ bộ raw (main, chỉ đếm) -> B0 làm sạch không học tham
-số, nội suy mốc phụ tải lỗi, gộp về ngày x vùng, chia train/test theo năm
--> EDA A (chỉ interim/train) -> B1 kiểm tra bảng ngày, bỏ biến thời tiết
-đã loại ở A -> B2 tạo đặc trưng -> EDA B chọn biến -> B3 ABT.
+Luồng: (1) clean_and_split: làm sạch theo cấu trúc, nội suy mốc phụ tải
+lỗi, gộp về ngày x vùng, chia train/test theo năm -> EDA mục 1-10 (chỉ
+interim/train) -> (2) run: tạo đặc trưng -> EDA mục 11-12 chọn biến ->
+(3) make_abt.
+
+Không có tham số học từ dữ liệu ở bước này; biến đổi học tham số
+(StandardScaler, One-Hot) nằm trong Pipeline của s03.
+Quy ước: cột `date` là datetime64 không timezone, phần giờ = 00:00.
 """
 
 import numpy as np
@@ -11,11 +15,11 @@ import pandas as pd
 
 import config
 
-# giá trị không hợp lệ -> NaN, theo miền vật lý thông dụng. Dạng
-# {"<bảng>": {"<cột>": (min, max)}}, đóng hai đầu, None = không chặn. Phụ
-# tải phải > 0 nên chặn dưới 0.1 MW.
+# Giá trị không hợp lệ -> NaN, theo miền vật lý thông dụng. Dạng
+# {"<bảng>": {"<cột>": (min, max)}}, đóng hai đầu, None = không chặn. 0 của
+# mưa, gió, bức xạ là giá trị thật nên không bị chặn.
 INVALID_RULES = {
-    "load": {col: (0.1, None) for col in config.REGIONS},
+    "load": {col: (config.MIN_LOAD_MW, None) for col in config.REGIONS},
     "weather": {
         "temperature_2m": (-50, 60),
         "apparent_temperature": (-60, 70),
@@ -29,10 +33,13 @@ INVALID_RULES = {
 
 
 def count_positive(values):
+    """Đếm số giờ có giá trị > 0 (rain_hours)."""
     return int((values > 0).sum())
 
 
-# thống kê ngày ứng viên theo cơ sở vật lý
+# Thống kê ngày ứng viên theo cơ sở vật lý: cực trị (max/min) bắt ngưỡng
+# nóng, mean là nền cả ngày, sum cho đại lượng tích lũy (mưa, bức xạ).
+# Không dùng lag, không lọc khung giờ. EDA mục 12 chọn tập con vào model.
 CANDIDATE_AGG_RULES = {
     "t_max": ("temperature_2m", "max"),
     "t_min": ("temperature_2m", "min"),
@@ -50,17 +57,14 @@ CANDIDATE_AGG_RULES = {
     "wind_mean": ("wind_speed_10m", "mean"),
     "wind_max": ("wind_speed_10m", "max"),
 }
-# D1.1 (EDA A7): 5 biến trùng thông tin (|rho| > 0,87) với biến đại diện
-# mạnh hơn bị bỏ ở B1.
-DROPPED_WEATHER = ["at_mean", "rad_max", "rain_max", "wind_max", "rh_mean"]
-# Khóa của DAILY_AGG_RULES cũng là bộ tham số thời tiết của predict_manual.
-DAILY_AGG_RULES = {
-    k: v for k, v in CANDIDATE_AGG_RULES.items() if k not in DROPPED_WEATHER
-}
 
 
-# ---------- B0: làm sạch + nội suy + gộp ngày x vùng + chia tập ----------
 def invalid_mask(values, low, high):
+    """True ở ô ngoài [low, high]; None = không chặn đầu đó.
+
+    Dùng chung cho clean_raw và kiểm tra sơ bộ ở main để hai nơi đếm giống
+    nhau.
+    """
     bad = pd.Series(False, index=values.index)
     if low is not None:
         bad |= values < low
@@ -70,22 +74,34 @@ def invalid_mask(values, low, high):
 
 
 def clean_raw(load_raw, weather_raw, calendar_raw):
-    """Làm sạch chỉ dựa trên cấu trúc (cơ sở: kiểm tra sơ bộ ở main).
-    Quy ước ngày (D0.3, D0.4): với phụ tải, `date` là ngày gọi API và giữ
-    nguyên, ngày đó gồm các mốc từ 00:30 đến 00:00 ngày kế. Với thời tiết,
-    `date` là ngày lịch của `timestamp` (00:00 đến 23:00).
+    """Làm sạch chỉ dựa trên cấu trúc (cơ sở: main mục 2).
+
+    Quy ước ngày: với phụ tải, `date` là ngày gọi API và giữ nguyên, ngày
+    đó gồm các mốc từ 00:30 đến 00:00 ngày kế. Với thời tiết, `date` là
+    ngày lịch của `timestamp` (00:00 đến 23:00).
+
+    Vào: load_raw [date, timestamp, north, central, south, system],
+         weather_raw [region, point, timestamp, *config.WEATHER_VARS],
+         calendar_raw [date, ...]
+    Ra:  {"load_clean", "weather_clean", "calendar_clean"}. Cột `system`
+         bị bỏ, không dùng.
     """
     load = load_raw.drop(columns="system").assign(
         date=pd.to_datetime(load_raw["date"]),
         timestamp=pd.to_datetime(load_raw["timestamp"]),
     )
+    # Dữ liệu API ngoài: mốc phải nằm trong 00:30..00:00 của ngày gọi
+    offset = load["timestamp"] - load["date"]
+    outside = ~offset.between(pd.Timedelta("30min"), pd.Timedelta("24h"))
+    assert not outside.any(), f"{outside.sum()} mốc ngoài ngày gọi API"
+
     weather = weather_raw.assign(timestamp=pd.to_datetime(weather_raw["timestamp"]))
     weather["date"] = weather["timestamp"].dt.normalize()
     calendar = calendar_raw.assign(date=pd.to_datetime(calendar_raw["date"]))
 
     keys = {"load": ["date", "timestamp"], "weather": ["point", "timestamp"]}
     for name, df in {"load": load, "weather": weather}.items():
-        # D0.2: trùng khóa thì dừng để xem tay, không tự chọn dòng
+        # Trùng khóa thì dừng để xem tay, không tự chọn dòng
         assert not df.duplicated(keys[name]).any(), f"{name}: trùng khóa"
         for col, (low, high) in INVALID_RULES[name].items():
             df[col] = df[col].mask(invalid_mask(df[col], low, high))
@@ -94,15 +110,22 @@ def clean_raw(load_raw, weather_raw, calendar_raw):
 
 def build_daily(tables):
     """Gộp 3 bảng *_clean thành 1 dòng / (ngày, vùng) = daily_candidates.
-    Phụ tải: nội suy theo thời gian các mốc NaN rời rạc (D0.5), rồi lấy max
-    trong ngày làm peak_mw. Thời tiết: trung bình 5 điểm của vùng theo từng
-    giờ (D0.7), sau đó thống kê ngày theo CANDIDATE_AGG_RULES (D0.8: không
-    gian trước, thời gian sau, tránh một điểm nóng cục bộ kéo lệch max của
-    cả vùng). Lịch ghép theo `date`, cùng một dòng lịch cho 3 vùng.
+
+    Phụ tải: nội suy theo thời gian các mốc NaN rời rạc (chỉ dùng mốc kề,
+    không học tham số), rồi lấy max trong ngày làm peak_mw. Thời tiết:
+    trung bình 5 điểm của vùng theo từng giờ, sau đó thống kê ngày theo
+    CANDIDATE_AGG_RULES (không gian trước, thời gian sau, tránh một điểm
+    nóng cục bộ kéo lệch max của cả vùng; 5 điểm lấy trung bình đều vì chưa
+    có trọng số theo tỉnh). Lịch ghép theo `date`, chung cho 3 vùng.
+
+    Vào: {"load_clean", "weather_clean", "calendar_clean"} (không bị sửa)
+    Ra:  DataFrame [date, region, peak_mw, *CANDIDATE_AGG_RULES, *lịch]
     """
     load = tables["load_clean"].sort_values("timestamp").set_index("timestamp")
-    # limit=4: chỉ lấp đoạn khuyết tối đa 2 giờ; dài hơn là lỗi khác
-    load[config.REGIONS] = load[config.REGIONS].interpolate(method="time", limit=4)
+    load[config.REGIONS] = load[config.REGIONS].interpolate(
+        method="time", limit=config.INTERP_LIMIT
+    )
+    assert load[config.REGIONS].notna().all().all(), "phụ tải còn NaN"
     peak = (
         load.groupby("date")[config.REGIONS]
         .max()
@@ -119,15 +142,23 @@ def build_daily(tables):
         **CANDIDATE_AGG_RULES
     )
 
-    return (
+    daily = (
         peak.merge(weather_daily, on=config.KEY_COLS, validate="one_to_one")
         .merge(tables["calendar_clean"], on="date", validate="many_to_one")
         .sort_values(config.KEY_COLS, ignore_index=True)
     )
+    expected = len(tables["calendar_clean"]) * len(config.REGIONS)
+    assert len(daily) == expected, f"{len(daily)} dòng, kỳ vọng {expected}"
+    assert daily.notna().all().all(), "bảng ngày còn NaN"
+    return daily
 
 
 def split_train_test(tables):
-    # Chia theo năm, không xáo trộn: train < TEST_YEAR, test = TEST_YEAR.
+    """Chia theo năm, không xáo trộn: train < TEST_YEAR, test = TEST_YEAR.
+
+    Vào: dict tên bảng -> DataFrame, mỗi bảng có cột `date`
+    Ra:  {"train": dict, "test": dict}, cùng tên bảng
+    """
     out = {split: {} for split in config.SPLITS}
     for name, table in tables.items():
         is_test = table["date"].dt.year >= config.TEST_YEAR
@@ -137,7 +168,10 @@ def split_train_test(tables):
 
 
 def clean_and_split():
-    # B0: đọc raw, làm sạch, gộp ngày x vùng, chia tập, ghi interim.
+    """Bước 1: đọc raw, làm sạch, gộp ngày x vùng, chia tập, ghi interim.
+
+    Ra: {"<tập>: <bảng>": số dòng}
+    """
     tables = clean_raw(
         pd.read_csv(config.LOAD_RAW, encoding="utf-8-sig"),
         pd.read_csv(config.WEATHER_RAW),
@@ -155,7 +189,7 @@ def clean_and_split():
 
 
 def load_interim(split):
-    # Đọc các bảng interim của một tập; cột thời gian về datetime64.
+    """Đọc các bảng interim của một tập; cột thời gian về datetime64."""
     tables = {}
     for path in sorted((config.INTERIM_DIR / split).glob("*.csv")):
         df = pd.read_csv(path)
@@ -166,52 +200,38 @@ def load_interim(split):
     return tables
 
 
-# ---------- B1: kiểm tra bảng ngày, bỏ biến đã loại ----------
-def validate_daily(df):
-    # Kiểm tra daily_candidates còn NaN không rồi bỏ DROPPED_WEATHER (D1.1).
-    # Chỉ kiểm tra, không sửa số liệu: ngoại lệ ngày chủ yếu là ngày nghỉ
-    # thật (D1.2), nên không gắn cờ, không loại.
-    assert df.notna().all().all(), "bảng ngày còn NaN"
-    return df.drop(columns=DROPPED_WEATHER)
-
-
-# ---------- B2: tạo đặc trưng ----------
 def make_features(df):
     """Tạo đặc trưng; dùng chung cho huấn luyện và predict_manual (1 dòng).
 
-    Vào: df có date, region, các cột của DAILY_AGG_RULES, các cột lịch
+    Vào: df có date, region, t_max, t_min, các cột lịch
     Ra:  df + cột đặc trưng mới, cùng số dòng
     Ràng buộc để hai đường gọi cho cùng kết quả:
       - kết quả mỗi dòng chỉ phụ thuộc dòng đó: không mean/quantile/shift
         trên nhiều dòng (biến đổi học tham số thuộc Pipeline);
-      - không đọc peak_mw (lúc demo không có);
-      - biến theo vùng tạo bằng vòng lặp config.REGIONS, không dùng
-        pd.get_dummies (df 1 dòng chỉ sinh ra cột của 1 vùng).
+      - không đọc peak_mw (lúc demo không có).
     """
     df = df.copy()
-    # D2.2: xu hướng tuyến tính theo năm; mùa vụ liên tục (ngày 365 kề ngày
-    # 1) bằng 1 cặp sin/cos thay cho tháng rời rạc
+    # Xu hướng tuyến tính theo năm
+    # Mùa vụ liên tục (ngày 365 kề ngày 1) bằng chuỗi Fourier 2 cặp
+    # sin/cos thay cho tháng rời rạc: bậc 1 bắt một đỉnh/năm, bậc 2 bắt đỉnh
+    # kép (miền Bắc: tháng 6-8 và 11-12)
     df["year_idx"] = df["date"].dt.year - pd.Timestamp(config.START_DATE).year
     angle = 2 * np.pi * df["date"].dt.dayofyear / 365.25
     df["doy_sin"], df["doy_cos"] = np.sin(angle), np.cos(angle)
-    # Biên độ nhiệt (t_max, t_min, t_range cộng tuyến: D3.1 chỉ giữ hai)
+    df["doy_sin2"], df["doy_cos2"] = np.sin(2 * angle), np.cos(2 * angle)
+    # Biên độ nhiệt thay cho t_min (t_max, t_min, t_range cộng tuyến: chỉ
+    # giữ hai trong ba, EDA mục 12c)
     df["t_range"] = df["t_max"] - df["t_min"]
-    # D2.1: rain_sum lệch phải mạnh (nhiều ngày 0), log1p giảm lệch và
-    # vẫn xác định tại 0
-    df["rain_log"] = np.log1p(df["rain_sum"])
-    # D2.4: tác động cận lễ chỉ rõ trong 1 ngày liền kề nên dùng cờ thay
-    # vì số ngày (cận Tết đơn điệu, giữ dạng số có sẵn days_*_tet)
+    # Tác động cận lễ chỉ rõ trong 1 ngày liền kề (EDA mục 5) nên dùng cờ;
+    # cận Tết đơn điệu nên giữ dạng số days_*_tet có sẵn
     df["is_near_holiday"] = (
         (df["days_before_holiday"] == 1) | (df["days_after_holiday"] == 1)
     ).astype(int)
-    # D2.3: độ dốc nhiệt độ khác nhau giữa các vùng
-    for region in config.REGIONS:
-        df[f"t_max_{region}"] = df["t_max"] * (df["region"] == region)
     return df
 
 
 def run():
-    """B1-B2 trên interim/{train,test}/daily_candidates.csv.
+    """Bước 2: tạo đặc trưng trên interim/{train,test}/daily_candidates.
 
     Ghi processed/{split}/daily_region.csv. Cần chạy clean_and_split()
     trước. Ra: {tập: {"rows", "columns"}}
@@ -221,7 +241,7 @@ def run():
         daily = pd.read_csv(
             config.INTERIM_DIR / split / "daily_candidates.csv", parse_dates=["date"]
         )
-        daily_region = make_features(validate_daily(daily))
+        daily_region = make_features(daily)
         folder = config.PROCESSED_DIR / split
         folder.mkdir(parents=True, exist_ok=True)
         daily_region.to_csv(folder / "daily_region.csv", index=False)
@@ -229,17 +249,13 @@ def run():
     return shapes
 
 
-# ---------- B3: ABT ----------
 def make_abt():
-    """ABT = khóa (date, region) + target + biến đã chọn trong config.
+    """Bước 3: ABT = khóa (date, region) + target + biến chọn trong config.
 
     Đọc processed/{split}/daily_region.csv, ghi processed/{split}/abt.csv
     cho cả hai tập. Ra: {tập: {"rows", "columns"}}
     """
-    # region vừa là khóa vừa là biến phân loại, giữ một lần
-    columns = list(
-        dict.fromkeys(config.KEY_COLS + [config.TARGET] + config.ALL_FEATURES)
-    )
+    columns = config.KEY_COLS + [config.TARGET] + config.ALL_FEATURES
     shapes = {}
     for split in config.SPLITS:
         folder = config.PROCESSED_DIR / split
