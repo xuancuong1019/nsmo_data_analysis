@@ -318,13 +318,46 @@ Gồm 2 section:
   - Với mẫu lớn, đọc độ lớn hệ số trước p-value; luôn vẽ scatter kèm hệ số; tương quan không đồng nghĩa nhân quả.
   - **Tiêu chí chọn insight giá trị nhất:** định lượng được (con số kèm đơn vị hoặc %), không hiển nhiên, ổn định qua năm/vùng, dùng được cho dự đoán hoặc vận hành.
 
-### 6.7 `dashboard.ipynb` (~30 dòng code)
-- Đọc `daily_region.csv` (train + test, thêm cột `split`) và mô hình đã lưu.
-- Thiết kế theo khung **Goal – Metric – Key Result**:
-  - **Goal:** Hiểu yếu tố nào chi phối đỉnh phụ tải từng miền và dự đoán được đỉnh.
-  - **Metric:** Đỉnh phụ tải (MW); độ nhạy theo nhiệt độ (MW/°C); độ chênh ngày lễ/Tết so với ngày làm việc (%); sai số mô hình (MAE, MAPE).
-  - **Key Result:** Con số cụ thể rút ra từ dữ liệu, mỗi con số kèm một biểu đồ (điền sau khi có kết quả).
-- Bố cục: chỉ số quan trọng ở hàng đầu, biểu đồ giải thích từng Metric ở giữa, thực tế vs dự đoán ở cuối. Vẽ bằng `df.plot(ax=...)` trên lưới `plt.subplots`.
+### 6.7 `dashboard.ipynb` (Dashboard vận hành GMKR, **không phụ thuộc mô hình**)
+- **Mục tiêu & phạm vi:** Đứng từ góc nhìn vận hành/tổng quan trên **toàn bộ dữ liệu thực
+  2022–2025** (`data/processed/{train,test}/daily_region.csv`), **không** nạp
+  `models/model.joblib` và **không** lặp lại kết quả đánh giá mô hình (`MAE`, `RMSE`,
+  `MAPE`, `R²`, `actual vs pred`, ablation — vốn thuộc về `main.ipynb`, báo cáo và slide).
+  Mục tiêu là giúp người chưa từng xem đồ án nắm ngay quy mô, tăng trưởng, mùa vụ, độ nhạy
+  nhiệt độ và cú sốc ngày nghỉ của 3 miền (**Bắc, Trung, Nam**).
+- **Cấu trúc notebook (4 cell gọn):**
+  1. Markdown tiêu đề & nguồn dữ liệu.
+  2. Code nạp `daily_region.csv` (train + test), tính động toàn bộ bảng số liệu
+     (`goal`, `yoy`, `season`, `hot_slope`, `type_pct`) và hiển thị bảng tổng quan `goal`.
+  3. Code vẽ dashboard tổng hợp duy nhất (lưới 12 cột cố định, không vẽ nháp rời rạc).
+  4. Markdown kết luận dashboard (không hardcode nhận định trong code).
+- **Khung Goal – Metric – Key Result (thứ tự `1 Goal → 2 Metric → 3 Key Result`):**
+  - **1 Goal (3 thẻ KPI × 4 cột):** Đỉnh cực đại năm cuối (MW), trạng thái vượt kỷ lục các
+    năm trước (`%`), đỉnh TB năm cuối (`%` YoY) và độ nhạy nắng nóng (`MW/°C`, `t_max ≥ 30°C`).
+  - **2 Metric (động lực phụ tải):**
+    - *Nhiệt độ (3 cột × 4, thẳng cột với KPI):* scatter `t_max` vs `peak_mw` + đường TB mỗi
+      `2°C` (chỉ giữ khoảng `≥ 15` ngày) và độ dốc vùng nóng (`≥ 30°C`).
+    - *Lịch nghỉ (6 cột trái):* chênh lệch `%` của `Cuối tuần`, `Ngày lễ`, `Tết` so với ngày
+      thường (nhấn cột giảm sâu nhất động).
+    - *Mùa vụ (6 cột phải):* Heatmap `3 × 12` (`%` so với TB năm của từng miền, không hiện `−0`).
+  - **3 Key Result (3 thẻ × 4 cột, thẳng cột với Goal & nhiệt độ):**
+    - *KR1:* Tăng trưởng đỉnh TB từng năm (`%` YoY).
+    - *KR2:* Cú sốc giảm tải ngày `Tết` vs `Ngày lễ` (`%` so với ngày thường).
+    - *KR3:* Mức đỉnh cực đại năm cuối so với kỷ lục các năm trước (`%`).
+- **Nguyên lý thiết kế & quy tắc bắt buộc:**
+  - **Ít hơn là nhiều hơn:** 1 hình tổng hợp duy nhất, lưới 12 cột (`lề ngoài 56px`,
+    `gutter 32px`), dùng chung `card_bg(...)` ôm trọn tiêu đề, tick nhãn, colorbar và vùng vẽ
+    trên nền tổng xám đá `#ECECE6` / nền thẻ `#FFFFFF`; không viền dày, không đổ bóng, không
+    banner màu đặc, không legend box.
+  - **Màu sắc tiết chế & logic 1 nghĩa:** xám trung tính (`#6B7280`, `#9CA3AF`, `#D1D5DB`)
+    cho dữ liệu nền; **terracotta `#C8553D`** chỉ để nhấn điểm áp lực/cực trị cần chú ý;
+    **teal trầm `#2F6F73`** cho đường/trạng thái ổn định đối chứng; Heatmap dùng thang tùy
+    chỉnh xám nhạt → trắng → terracotta (không dùng `coolwarm`).
+  - **Tiêu đề = kết luận + subtitle xám giải thích đơn vị/mốc thời gian**, 100% tiếng Việt,
+    dùng dấu trừ Unicode `−` cho mọi số âm; **100% động theo dữ liệu** (không gõ cứng năm
+    `2022–2025`, tên miền nhấn mạnh hay biên `xlim` cố định).
+  - **Tuân thủ `AGENTS.md` §3–§4:** chỉ dùng `pandas`, `numpy`, `matplotlib.pyplot`;
+    PEP 8 (≤ 79 ký tự/dòng, không trailing space).
 
 ---
 
