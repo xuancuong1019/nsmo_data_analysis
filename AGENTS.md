@@ -333,7 +333,7 @@ Gồm 2 section:
   4. Markdown kết luận dashboard (không hardcode nhận định trong code).
 - **Khung Goal – Metric – Key Result (thứ tự `1 Goal → 2 Metric → 3 Key Result`):**
   - **1 Goal (3 thẻ KPI × 4 cột):** Đỉnh cực đại năm cuối (MW), trạng thái vượt kỷ lục các
-    năm trước (`%`), đỉnh TB năm cuối (`%` YoY) và độ nhạy nắng nóng (`MW/°C`, `t_max ≥ 30°C`).
+    năm trước (`%`), đỉnh TB năm cuối (`%` YoY) và tỷ số đỉnh/TB đỉnh ngày năm cuối (`×`).
   - **2 Metric (động lực phụ tải):**
     - *Nhiệt độ (3 cột × 4, thẳng cột với KPI):* scatter `t_max` vs `peak_mw` + đường TB mỗi
       `2°C` (chỉ giữ khoảng `≥ 15` ngày) và độ dốc vùng nóng (`≥ 30°C`).
@@ -342,7 +342,7 @@ Gồm 2 section:
     - *Mùa vụ (6 cột phải):* Heatmap `3 × 12` (`%` so với TB năm của từng miền, không hiện `−0`).
   - **3 Key Result (3 thẻ × 4 cột, thẳng cột với Goal & nhiệt độ):**
     - *KR1:* Tăng trưởng đỉnh TB từng năm (`%` YoY).
-    - *KR2:* Cú sốc giảm tải ngày `Tết` vs `Ngày lễ` (`%` so với ngày thường).
+    - *KR2:* Số ngày năm cuối vượt ngưỡng `P95` giai đoạn trước (kèm vạch chuẩn `5%`).
     - *KR3:* Mức đỉnh cực đại năm cuối so với kỷ lục các năm trước (`%`).
 - **Nguyên lý thiết kế & quy tắc bắt buộc:**
   - **Ít hơn là nhiều hơn:** 1 hình tổng hợp duy nhất, lưới 12 cột (`lề ngoài 56px`,

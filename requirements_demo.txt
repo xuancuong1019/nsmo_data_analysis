@@ -1,0 +1,13 @@
+# Thư viện cần thiết để chạy web demo Phần 9 (`demo_web.py` trong V2_BM)
+# Lưu ý: `http.server`, `json`, `pathlib`, `sys` thuộc thư viện chuẩn Python
+# (không cần cài thêm framework web như Flask hay Streamlit).
+#
+# Cài đặt: pip install -r requirements_demo.txt
+# Chạy web: python demo_web.py  -> mở http://127.0.0.1:8000
+
+pandas>=2.0
+numpy>=1.26
+scikit-learn>=1.5
+joblib>=1.3
+lunar-vn>=1.4.0
+requests>=2.31
